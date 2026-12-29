@@ -52,8 +52,9 @@ dotenv.load_dotenv()
 
 # ── Version / changelog (shown in the help footer) ─────────────────────────
 # Keep BOT_UPDATED current and list the few most recent user-facing changes.
-BOT_UPDATED = "2026-10-27"
+BOT_UPDATED = "2026-12-30"
 BOT_CHANGES = (
+    "Lab 3 now seals exactly at its own free limit: 2.5M (10M group) and 250K (1M group)",
     "Calmer chat: one message per seal and per alarm, updated in place; calm alerts arrive silently",
     "Tidier replies: one money format, short model names; typos like /refersh still work",
     "OpenAI's terms: 1M group / 10M group; gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna covered",
@@ -282,11 +283,9 @@ def _is_busy(org: "Org") -> bool:
 # overage is cheap. Single data point, and an exempt project's burn muddies the
 # post-seal numbers, so the threshold is unchanged — resize if it recurs.
 #
-# Both buffers were measured on Lab 2 (10M / 1M). Lab 3 (2.5M / 250K, created
-# 2026-09-29) starts on the same PERCENTAGES — seal at 2.375M / 200k — which is
-# a proportional guess, not a measurement: its 50k premium buffer is far below
-# Lab 2's worst 166k blind spot, while its per-model TPM limits (≤500k/min) can
-# outrun any buffer. Re-derive from Lab 3's own intel log once it has usage.
+# Both buffers were measured on Lab 2 (10M / 1M) and apply to orgs that seal
+# early. Lab 3 has none (`seal_early=False` in ORG_SPECS): it seals AT its
+# allowance and pays for whatever slips through — see the Organizations section.
 NORMAL_SEAL_REMAINING_PCT      = 0.05   # Lab 2: seal at 9.5M (500k buffer)
 PREMIUM_SEAL_REMAINING_PCT     = 0.20   # Lab 2: seal at 800k (200k buffer — see note)
 
@@ -401,21 +400,24 @@ def _matches_track(model: str, track: str) -> bool:
 #   free       — the daily free tokens (10M group, 1M group): milestones, the
 #                "free tokens used up" alert, the lane lines. Lab 3 is on the
 #                Build tier, hence 4x smaller (OpenAI's offer: 2.5M / 250K a day).
-#   ceiling    — where enforcement works: seal points (ceiling minus the track
-#                buffer), the wave guard and the overcap alarm. Normally = free.
-#                Lab 3's is Lab 2's allowance ON PURPOSE (Bach, 2026-09-30): it
-#                has to pay its way up from Build to Launch/Grow, so usage past its
-#                free tokens is wanted — up to the same daily room as Lab 2.
+#   ceiling    — where enforcement works: seal points, the wave guard and the
+#                overcap alarm. Optional, = free unless an org is meant to keep
+#                running on paid usage (Lab 3 was, 2026-09-30 to 2026-12-29:
+#                10M / 1M, sealing at 9.5M / 800k).
+#   seal_early — True (default): seal below the ceiling, at the track buffer or
+#                when the wave guard projects a breach, so nothing gets billed.
+#                False: seal AT the ceiling, no buffer and no prediction. Lab 3
+#                (Bach, 2026-12-29: "the limit is not near ceil but is the ceil
+#                itself, so some money can be spends tiny bits each time"): it
+#                has to pay its way up from Build to Launch/Grow, and the usage
+#                that lands before the seal bites is that small daily spend.
 #   daily_limit— the spend alarm (USD/day); the spend ladders scale with it.
-#                Lab 3's covers its intended paid usage (≈ $2–6/day at both
-#                ceilings, from Lab 2's measured overage prices) with room to
-#                spare, so the alarm still means "something unplanned is billing".
 ORG_SPECS = (
     dict(id="lab2", label="Business AI Lab 2", key_env="OPENAI_ADMIN_KEY", tier="Launch/Grow",
-         free=(10_000_000, 1_000_000), ceiling=(10_000_000, 1_000_000), daily_limit=2.00,
+         free=(10_000_000, 1_000_000), daily_limit=2.00,
          state="usage_state.json", cache="projects.json"),
     dict(id="lab3", label="Business AI Lab 3", key_env="OPENAI_ADMIN_KEY_LAB3", tier="Build",
-         free=(2_500_000, 250_000), ceiling=(10_000_000, 1_000_000), daily_limit=10.00,
+         free=(2_500_000, 250_000), seal_early=False, daily_limit=10.00,
          state="usage_state_lab3.json", cache="projects_lab3.json"),
 )
 
@@ -423,7 +425,7 @@ ORG_SPECS = (
 # API at startup and hourly — see _sync_projects — so a new project is covered
 # without a code change. Keep these current anyway: they are what the bot knows
 # if it boots with the network down and no projects cache.
-SEED_PROJECTS: dict[str, dict[str, str]] = {"lab2": {   # active as of 2026-10-27
+SEED_PROJECTS: dict[str, dict[str, str]] = {"lab2": {   # active as of 2026-12-30
     "proj_Gkm7qFbBFgmW11VFtO13Uw3F": "Default project",
     "proj_9su0tGI8NsaLE7LHqikCw8VE": "cngvng-project",
     "proj_fvkY21dJ0ripiOIA2jCC86f3": "namvuong-project",
@@ -431,7 +433,7 @@ SEED_PROJECTS: dict[str, dict[str, str]] = {"lab2": {   # active as of 2026-10-2
     "proj_zRWDq4YWIDEkxbgMAjX0xy79": "phongnguyen-project",
     "proj_J4rNEXilII2l889OotmE7YNW": "ngjabach-project",
     "proj_OWrxxJaWk5MXHBi3HIdPxBDh": "oduong-project",
-    "proj_bUTBrctRsITbimsCqGg3VuJR": "giaotien-project",
+    "proj_Yo1719vEK4sos2z4F95AdQiE": "phuong-project",
 }, "lab3": {
     "proj_zo1iaAChFX81OMGwxRStD76g": "Default project",
     "proj_rGMhWD0VsEuP0NGWFu16kPkC": "phongnguyen-project",
@@ -453,8 +455,11 @@ class Org:
         self.tier  = spec.get("tier", "")                            # OpenAI's tier name
         self.normal_cap, self.premium_cap = spec["free"]
         self.normal_ceiling, self.premium_ceiling = spec.get("ceiling", spec["free"])
-        self.normal_threshold  = int(self.normal_ceiling  * (1 - NORMAL_SEAL_REMAINING_PCT))
-        self.premium_threshold = int(self.premium_ceiling * (1 - PREMIUM_SEAL_REMAINING_PCT))
+        self.seal_early = spec.get("seal_early", True)
+        self.normal_threshold, self.premium_threshold = self.normal_ceiling, self.premium_ceiling
+        if self.seal_early:
+            self.normal_threshold  = int(self.normal_ceiling  * (1 - NORMAL_SEAL_REMAINING_PCT))
+            self.premium_threshold = int(self.premium_ceiling * (1 - PREMIUM_SEAL_REMAINING_PCT))
         self.normal_milestones  = [(int(self.normal_cap  * f), lvl) for f, lvl in NORMAL_MILESTONE_FRACTIONS]
         self.premium_milestones = [(int(self.premium_cap * f), lvl) for f, lvl in PREMIUM_MILESTONE_FRACTIONS]
         # Spend ladders scale with the org's alarm; Lab 2 ($2) gets the base ones.
@@ -532,10 +537,10 @@ OPENAI_USAGE_URL = "https://api.openai.com/v1/organization/usage/completions"
 # SOURCE OF TRUTH — re-check when OpenAI updates the offer:
 #   https://help.openai.com/en/articles/10306912-sharing-feedback-evaluation-and-fine-tuning-data-and-api-inputs-and-outputs-with-openai
 #   (section: "What models are included in this offer?")
-# Last synced: 2026-10-27 (Bach pasted the section; the article blocks scripted
-# fetches with Cloudflare). Added to the 1M group: gpt-6.1-sol, gpt-6-astra,
-# gpt-6-sol, gpt-6-luna — note gpt-6-luna is 1M-group while gpt-5.6-luna is
-# 10M-group. The 10M group is unchanged; o3-mini is still not listed.
+# Last synced: 2026-12-29, no changes (Bach pasted the section; the article blocks
+# scripted fetches with Cloudflare). Note gpt-6-luna is 1M-group while gpt-5.6-luna
+# is 10M-group; o3-mini is not listed. The dashboard's own data-controls banner is
+# out of date (it leaves out gpt-5.6-terra, which is free) — trust the article.
 #
 # OpenAI lists DATED SNAPSHOTS (e.g. "gpt-5.4-2026-03-05"). We store the BASE
 # name; _is_listed_variant accepts the exact name or base + a -YYYY-MM-DD
@@ -2833,7 +2838,8 @@ def _manual_unseal_project(track: str, pid: str, usage: UsageStore,
 def _handle_track_seal(track: str, snap: dict, usage: UsageStore,
                        subs: SubscriberStore, names: NameStore) -> None:
     """Auto mass-seal entry: fired by the poll loop when a track crosses its seal
-    threshold (normal 95%, premium 80%) or the wave guard projects a breach.
+    threshold (normal 95%, premium 80%; the full allowance if the org doesn't
+    seal early) or the wave guard projects a breach.
     Idempotent via the per-day `mass_sealed_tracks` flag. Skips silently if another
     op already holds the busy claim — the next poll re-checks the threshold and
     retries (consumption only grows, so the trigger condition won't disappear)."""
@@ -4621,10 +4627,11 @@ def usage_poll_loop(usage: UsageStore, subs: SubscriberStore, names: NameStore =
                 # Static thresholds react to numbers already 5–15 min stale; the
                 # guard projects each track forward on a WINDOWED burn rate (all
                 # gating lives in _WaveGuard). Idempotent via the per-day
-                # mass_sealed flag.
+                # mass_sealed flag. An org that seals AT its ceiling
+                # (seal_early=False) must not be sealed on a projection.
                 for track, tok, cap, thr in track_view:
-                    verdict = wave_guard.observe(snap.get("date"), track, tok, cap,
-                                                 thr, usage.is_mass_sealed(track))
+                    verdict = org.seal_early and wave_guard.observe(
+                        snap.get("date"), track, tok, cap, thr, usage.is_mass_sealed(track))
                     if verdict:
                         print(f"[wave] {track}: {tok:,} at ~{verdict['rate']:.0f} tok/s "
                               f"(windowed, confirmed ×{WAVE_CONFIRM_POLLS}) → projected "

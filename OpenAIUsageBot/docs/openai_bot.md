@@ -50,24 +50,30 @@ for all). Main thread sleeps until `KeyboardInterrupt`.
 |---|---|---|
 | Admin key (`.env`) | `OPENAI_ADMIN_KEY` | `OPENAI_ADMIN_KEY_LAB3` |
 | Tier (OpenAI's names) | Launch / Grow | Build (new org, created 2026-09-29) |
-| Normal: free allowance / ceiling / seal point | 10M / 10M / 9.5M | 2.5M / **10M / 9.5M** |
-| Premium: free allowance / ceiling / seal point | 1M / 1M / 800k | 250K / **1M / 800k** |
+| Normal: free allowance / ceiling / seal point | 10M / 10M / 9.5M | 2.5M / 2.5M / **2.5M** |
+| Premium: free allowance / ceiling / seal point | 1M / 1M / 800k | 250K / 250K / **250K** |
 | Milestone ladders (on the free allowance) | 1M 4M 7M 8M 9M 10M · 200k 500k 800k 1M | same fractions: 250k … 2.5M · 50k 125k 200k 250k |
 | State / project cache | `usage_state.json` / `projects.json` (unchanged) | `usage_state_lab3.json` / `projects_lab3.json` |
 | Spend alarm (ladders scale with it) | $2.00/day · $0.10 0.50 1.00 1.50 2.00 | **$10.00/day** · $0.50 2.50 5.00 7.50 10.00 |
 
-**Lab 3 pays past its free allowance on purpose** (Bach, 2026-09-30): it has to spend
-its way up the usage tiers to reach Lab 2's allowance, so usage beyond 2.5M / 250K is
-wanted, up to the same daily room as Lab 2. Each org therefore has two numbers per track:
-the **free allowance** (`Org.cap()`: milestones, the "allowance exhausted" alert — which
-for Lab 3 adds "by design this org keeps running on paid usage until the seal point" —
-and the lane lines) and the **ceiling** (`Org.ceiling()`: seal point = ceiling minus the
-track buffer, the wave guard, the watch zone and the overcap "ILLEGAL ACTIVITY" alarm).
-For Lab 2 they are equal. Paid usage at both Lab 3 ceilings costs roughly $2–6/day
-(Lab 2's measured overage prices: normal ≈ $0.18/M, premium ≈ $1.5–4.6/M), so the $10
-alarm still means "something unplanned is billing". To change the policy, edit
-`ceiling` / `daily_limit` in `ORG_SPECS`; setting Lab 3's ceiling back to its `free`
-values restores the strict free-only seal (2.375M / 200k).
+**Lab 3 seals exactly at its free allowance, 2.5M / 250K** (Bach, 2026-12-29: "the limit
+is not near ceil but is the ceil itself, so some money can be spends tiny bits each
+time"). `seal_early=False` in `ORG_SPECS` drops both early triggers: the track buffer and
+the wave guard. Lab 3 has to spend its way up the usage tiers, and what lands between the
+limit and the seal biting is that small daily spend. Lab 2 keeps sealing early, so it
+pays nothing.
+
+How small the spend is depends on the model and on how late OpenAI reports usage, because
+the bot can only seal on tokens it has seen. Mini models cost about $0.18 per 1M tokens
+of overage. `gpt-5.6-terra` cost $3.31 per 1M on 2026-12-29: haianh-project ran ~260K
+tokens a minute (≈ $0.87/min), and that day's records only started arriving 3 h 40 min
+after the job had ended, so no seal point would have stopped it.
+
+Each org has two numbers per track: the **free allowance** (`Org.cap()`: milestones, the
+"free tokens used up" alert, the lane lines) and the **ceiling** (`Org.ceiling()`: seal
+point, wave guard, watch zone, overcap alarm). They are equal unless an org's spec sets a
+higher `ceiling`, which makes it keep running on paid usage and say so in its alerts.
+Lab 3 did that from 2026-09-30 to 2026-12-29 (10M / 1M, sealing at 9.5M / 800k).
 
 Models, prices, classification and quarantine rules are identical for both orgs.
 An org is monitored only if its admin key is set, so removing `OPENAI_ADMIN_KEY_LAB3`
@@ -116,7 +122,7 @@ but the API gateway enforces it unevenly for minutes. Measured with real traffic
   The other Lab 2 seals checked (09-23, 09-24, 09-28) cut traffic within 1–2 min.
 So the track buffers absorb enforcement lag as well as reporting lag, and nothing the
 bot can do shortens it (zeroing the rows is the only reversible lever the Admin API
-offers). With Lab 3's ceiling at Lab 2's levels its buffers are Lab 2's measured ones.
+offers). Lab 3 has no buffer: there, usage during this lag is billed (accepted, see above).
 
 ---
 
@@ -209,7 +215,7 @@ its own guesses — it used to show "Poll: 60 min" while the bot polled every mi
 
 | Constant | Default | Purpose |
 |---|---|---|
-| `ORG_SPECS` | lab2, lab3 | Per org: id, label, admin-key env var, `free` allowance, enforcement `ceiling`, `daily_limit`, state + cache files (§2b) |
+| `ORG_SPECS` | lab2, lab3 | Per org: id, label, admin-key env var, `free` allowance, optional enforcement `ceiling` (= `free`), `seal_early`, `daily_limit`, state + cache files (§2b) |
 | `DAILY_LIMIT` | $2.00 | Base spend alarm (Lab 2's); each org's `daily_limit` scales the three ladders below |
 | `SPEND_MILESTONES` | $0.10/0.50/1.00/1.50/2.00 | Base org-wide spend alert ladder (× daily_limit / $2) |
 | `PROJECT_SPEND_THRESHOLDS` | $0.25/0.50/1.00 | Base per-project spend thresholds (Lab 3: $1.25/2.50/5.00) |
@@ -229,8 +235,8 @@ its own guesses — it used to show "Poll: 60 min" while the bot polled every mi
 | `OVERCAP_WINDOW_MINS` | 20 | Activity window for overcap detection (wider, accounts for ingestion lag) |
 | `NORMAL_SEAL_REMAINING_PCT` | 0.05 | Normal-band buffer → seals at 95% |
 | `PREMIUM_SEAL_REMAINING_PCT` | 0.20 | Premium-band buffer → seals at 80% (sized to the measured blind spot — §7.7) |
-| `Org.normal_threshold` | 9.5M / 9.5M | Derived per org: ceiling × (1 − remaining_pct), normal band |
-| `Org.premium_threshold` | 800k / 800k | Derived per org: ceiling × (1 − remaining_pct), premium band |
+| `Org.normal_threshold` | 9.5M / 2.5M | Derived per org: ceiling × (1 − remaining_pct), normal band; the ceiling itself if `seal_early=False` (Lab 3) |
+| `Org.premium_threshold` | 800k / 250K | Same for the premium band |
 | `WAVE_LOOKAHEAD_SECS` | 1200 | Predictive-seal projection horizon (ingestion lag + sweep) |
 | `WAVE_RATE_WINDOW_SECS` | 600 | Sliding window for burn-rate measurement (dilutes ingestion chunks) |
 | `WAVE_MIN_UTILIZATION_PCT` | 0.60 | Predictive seal armed only above this fraction of cap |
@@ -254,7 +260,7 @@ Platform → Organization → API Keys → Create Admin Key
 
 **Source of truth** — re-check whenever OpenAI updates the offer:
 <https://help.openai.com/en/articles/10306912-sharing-feedback-evaluation-and-fine-tuning-data-and-api-inputs-and-outputs-with-openai>
-(section *"What models are included in this offer?"*). **Last synced: 2026-10-27** — four models joined the 1M group (`gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`); the 10M group is unchanged. The article blocks scripted fetches (Cloudflare 403), so sync from a paste of the section or a real browser.
+(section *"What models are included in this offer?"*). **Last synced: 2026-12-29, no changes** (last addition, 2026-10-27: `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` in the 1M group). The dashboard's data-controls banner is out of date: it leaves out `gpt-5.6-terra`, which is free. The article blocks scripted fetches (Cloudflare 403), so sync from a paste of the section or a real browser.
 
 **Names.** OpenAI calls the groups the **1M token group** and the **10M token group**
 (sized for the Launch and Grow tiers; Build gets 250K / 2.5M). Everything the bot shows
@@ -289,8 +295,8 @@ so `ft:*` classifies as unlisted (and therefore triggers quarantine).
 
 > **Tier caveat**: free tokens depend on the org's tier — 10M / 1M on Launch and Grow,
 > 2.5M / 250K on Build. They are set per org in `ORG_SPECS` (`free`; Lab 2 is
-> Launch/Grow, Lab 3 is Build). When Lab 3 moves up, set its `free` to 10M / 1M — its
-> `ceiling` already is.
+> Launch/Grow, Lab 3 is Build). When Lab 3 moves up, set its `free` to 10M / 1M and
+> decide whether it should then seal early like Lab 2 (`seal_early`).
 
 **Any other suffix means a different paid product and classifies as `None`**:
 `o1-pro` ($150/$600 per 1M), `gpt-5.5-pro`, `gpt-5.4-pro`, `o3-pro`,
@@ -633,8 +639,8 @@ rates regardless, so throttling them is pointless.
 
 Constants:
 ```
-NORMAL_SEAL_REMAINING_PCT     = 0.05  → Org.normal_threshold  = 9,500,000 (Lab 2, 500k buffer) · 2,375,000 (Lab 3, 125k)
-PREMIUM_SEAL_REMAINING_PCT    = 0.20  → Org.premium_threshold =   800,000 (Lab 2, 200k buffer) ·   200,000 (Lab 3,  50k)
+NORMAL_SEAL_REMAINING_PCT     = 0.05  → Org.normal_threshold  = 9,500,000 (Lab 2, 500k buffer) · Lab 3: 2,500,000, no buffer
+PREMIUM_SEAL_REMAINING_PCT    = 0.20  → Org.premium_threshold =   800,000 (Lab 2, 200k buffer) · Lab 3:   250,000, no buffer
 WAVE_LOOKAHEAD_SECS           = 1200  (20 min: API ingestion lag + sweep time)
 WAVE_WATCH_BAND_PCT           = 0.10  (watch zone starts 10% of cap below threshold)
 WAVE_WATCH_SLEEP_SECS         = 60
@@ -678,7 +684,7 @@ Three trigger paths, all idempotent via the per-day `mass_sealed_tracks` flag:
 
 1. **Static threshold** — `usage_poll_loop()` and `cmd_refresh()` check
    `tokens ≥ threshold` after every poll.
-2. **Predictive (wave guard, `_WaveGuard`)** — projects each track forward by
+2. **Predictive (wave guard, `_WaveGuard`; Lab 2 only, off where `seal_early=False`)** — projects each track forward by
    `WAVE_LOOKAHEAD_SECS` at the measured burn rate; if the projection crosses
    the **cap**, the seal fires even below the static threshold. Logged as
    `wave_trigger` with rate + projection. Because OpenAI ingestion is lumpy
@@ -1006,7 +1012,7 @@ that raises becomes "⚠️ This section failed" and the other org still shows.
 
 ## 9. Known Projects
 
-**Business AI Lab 2** (seed `SEED_PROJECTS["lab2"]`, active as of 2026-10-27)
+**Business AI Lab 2** (seed `SEED_PROJECTS["lab2"]`, active as of 2026-12-30)
 
 | Name | Project ID |
 |---|---|
@@ -1017,12 +1023,13 @@ that raises becomes "⚠️ This section failed" and the other org still shows.
 | phongnguyen-project | `proj_zRWDq4YWIDEkxbgMAjX0xy79` |
 | ngjabach-project | `proj_J4rNEXilII2l889OotmE7YNW` |
 | oduong-project | `proj_OWrxxJaWk5MXHBi3HIdPxBDh` |
-| giaotien-project | `proj_bUTBrctRsITbimsCqGg3VuJR` |
+| phuong-project | `proj_Yo1719vEK4sos2z4F95AdQiE` |
 
 Archived on 2026-10-27 05:16–05:17 UTC (dropped by the bot): hoangha-project,
 duyanh-project, minhphung-project, kong-project, ngocvo-project, tubel-project.
+Archived on 2026-12-17 (dropped 04:35 UTC): giaotien-project; phuong-project was found then.
 
-**Business AI Lab 3** (seed `SEED_PROJECTS["lab3"]`, active as of 2026-10-27)
+**Business AI Lab 3** (seed `SEED_PROJECTS["lab3"]`, active as of 2026-12-30)
 
 | Name | Project ID | Created |
 |---|---|---|

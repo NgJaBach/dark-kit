@@ -117,7 +117,7 @@ def test_callback_validates_inputs():
 # ─── Model classification ──────────────────────────────────────────────────
 
 def test_model_classification():
-    """Mirrors OpenAI's published free-token lists verbatim (synced 2026-10-27).
+    """Mirrors OpenAI's published free-token lists verbatim (synced 2026-12-29).
     Re-check: help.openai.com article 10306912 -> "What models are included"."""
     # 1M group (250K for Build) - OpenAI publishes dated snapshots
     premium = ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
@@ -999,7 +999,7 @@ def test_lane_lines_in_every_report():
     usage3._data.update({k: v for k, v in usage.get().items()})
     for name, out in (("usage", bot.cmd_usage(usage3)),
                       ("snapshot", bot.fmt_daily_snapshot(usage3.get(), LAB3))):
-        assert "/ 250K · " in out and "/ 2.5M (455%) · 0.21$ · seals at 9.50M" in out, f"lab3 {name}: {out[-300:]}"
+        assert "/ 250K · " in out and "/ 2.5M (455%) · 0.21$" in out, f"lab3 {name}: {out[-300:]}"
         assert "/ 10M" not in out and "/ 1M " not in out, f"lab3 {name} shows Lab 2 caps"
     arch3 = bot._fmt_archive_status(usage3)
     assert "/ 2.5M" in arch3 and "/ 250K" in arch3 and "Business AI Lab 3" in arch3, arch3[:300]
@@ -1689,9 +1689,9 @@ def test_telegram_startup_retries_until_ready():
 
 def test_org_config():
     """Lab 2 keeps exactly its old caps, seal points, milestone ladders, spend
-    alarm and state files. Lab 3: milestones on its tier-1-2 free allowance
-    (2.5M / 250K), but it seals at Lab 2's levels — it pays past its allowance
-    on purpose, to climb the usage tiers — and its spend alarm is $10."""
+    alarm and state files. Lab 3 seals exactly AT its own free allowance
+    (2.5M / 250K, no buffer), so only the overshoot is paid, and its spend
+    alarm is $10."""
     assert (LAB2.normal_cap, LAB2.premium_cap) == (10_000_000, 1_000_000)
     assert (LAB2.normal_threshold, LAB2.premium_threshold) == (9_500_000, 800_000)
     assert LAB2.normal_milestones == [(1_000_000, "casual"), (4_000_000, "casual"),
@@ -1703,9 +1703,10 @@ def test_org_config():
     assert (LAB2.spend_overcap_step, LAB2.project_spend_thresholds) == (0.50, (0.25, 0.50, 1.00))
     assert not LAB2.pays_past_free("normal") and not LAB2.pays_past_free("premium")
     assert (LAB3.normal_cap, LAB3.premium_cap) == (2_500_000, 250_000)
-    assert (LAB3.normal_ceiling, LAB3.premium_ceiling) == (10_000_000, 1_000_000)
-    assert (LAB3.normal_threshold, LAB3.premium_threshold) == (9_500_000, 800_000)
-    assert LAB3.pays_past_free("normal") and LAB3.pays_past_free("premium")
+    assert (LAB3.normal_ceiling, LAB3.premium_ceiling) == (2_500_000, 250_000)
+    assert (LAB3.normal_threshold, LAB3.premium_threshold) == (2_500_000, 250_000)
+    assert LAB2.seal_early and not LAB3.seal_early
+    assert not LAB3.pays_past_free("normal") and not LAB3.pays_past_free("premium")
     assert LAB3.daily_limit == 10.00 and [t for t, _ in LAB3.spend_milestones] == [0.5, 2.5, 5.0, 7.5, 10.0]
     assert [t for t, _ in LAB3.normal_milestones] == [250_000, 1_000_000, 1_750_000,
                                                       2_000_000, 2_250_000, 2_500_000]
@@ -1716,7 +1717,7 @@ def test_org_config():
     assert "proj_zo1iaAChFX81OMGwxRStD76g" in LAB3.projects
     assert not set(LAB2.projects) & set(LAB3.projects), "project ids overlap across orgs"
     assert LAB2.key != LAB3.key and LAB2.poll_now is not LAB3.poll_now
-    print("  ✅ Lab 2 unchanged (10M/1M, 9.5M/800k, $2); Lab 3 free 2.5M/250K, seals 9.5M/800k, $10")
+    print("  ✅ Lab 2 unchanged (10M/1M, 9.5M/800k, $2); Lab 3 free 2.5M/250K, seals at 2.5M/250K, $10")
 
 
 def test_busy_claims_and_rollover_independent():
@@ -1739,27 +1740,26 @@ def test_busy_claims_and_rollover_independent():
 
 
 def test_poll_cycle_uses_its_orgs_caps():
-    """Each poll loop must query and seal with ITS org. With Lab 3's seal point
-    pinned at 2.375M, 2.4M normal tokens seals Lab 3 but not Lab 2 (9.5M)."""
+    """Each poll loop must query and seal with ITS org. 2.5M normal tokens
+    seals Lab 3 (at its allowance) but not Lab 2 (9.5M)."""
     snap = {"date": bot.today_str(), "total_cost": 0.0, "total_premium_tokens": 0,
-            "total_normal_tokens": 2_400_000, "projects": {}}
-    with mock.patch.object(LAB3, "normal_threshold", 2_375_000):
-        for org, expect_seal in ((LAB3, True), (LAB2, False)):
-            usage, subs, names, _ = _fresh_stores(org)
-            bot._release_busy(org)
-            sealed, fetched_for = [], []
-            ev = _OneCycle()
-            with mock.patch.object(org, "poll_now", ev), \
-                 mock.patch.object(bot, "fetch_today_usage",
-                                   side_effect=lambda o: (fetched_for.append(o), snap)[1]), \
-                 mock.patch.object(bot, "_handle_track_seal",
-                                   side_effect=lambda t, *a, **k: sealed.append(t)), \
-                 mock.patch.object(bot, "_fetch_costs_breakdown", return_value=None), \
-                 mock.patch.object(bot, "_sync_projects", return_value=[]), \
-                 mock.patch.object(bot, "_send"):
-                _run_cycle(usage, subs, names, ev)
-            assert fetched_for == [org], f"{org.id} loop fetched with {fetched_for}"
-            assert (sealed == ["normal"]) == expect_seal, f"{org.id}: sealed={sealed}"
+            "total_normal_tokens": 2_500_000, "projects": {}}
+    for org, expect_seal in ((LAB3, True), (LAB2, False)):
+        usage, subs, names, _ = _fresh_stores(org)
+        bot._release_busy(org)
+        sealed, fetched_for = [], []
+        ev = _OneCycle()
+        with mock.patch.object(org, "poll_now", ev), \
+             mock.patch.object(bot, "fetch_today_usage",
+                               side_effect=lambda o: (fetched_for.append(o), snap)[1]), \
+             mock.patch.object(bot, "_handle_track_seal",
+                               side_effect=lambda t, *a, **k: sealed.append(t)), \
+             mock.patch.object(bot, "_fetch_costs_breakdown", return_value=None), \
+             mock.patch.object(bot, "_sync_projects", return_value=[]), \
+             mock.patch.object(bot, "_send"):
+            _run_cycle(usage, subs, names, ev)
+        assert fetched_for == [org], f"{org.id} loop fetched with {fetched_for}"
+        assert (sealed == ["normal"]) == expect_seal, f"{org.id}: sealed={sealed}"
     print("  ✅ Each org's poll loop fetches + seals against its own caps")
 
 
@@ -2139,40 +2139,61 @@ def test_menu_button_runs_command():
     print("  ✅ Menu buttons run refresh/usage/spending/archive for subscribers only")
 
 
-def test_lab3_pays_past_free_allowance():
-    """Lab 3 pays its way up the tiers: past its free 2.5M / 250K it keeps
-    running (no seal, no overcap alarm) until Lab 2's seal points; the
-    allowance-exhausted alert says so; its $ alarms scale to $10."""
-    for tok, expect_seal, expect_overcap in ((3_000_000, [], False), (9_600_000, ["normal"], False),
-                                             (10_100_000, ["normal"], True)):
-        usage, subs, names, _ = _fresh_stores(LAB3)
-        bot._release_busy(LAB3)
-        snap = {"date": bot.today_str(), "total_cost": 0.0, "total_premium_tokens": 300_000,
-                "total_normal_tokens": tok, "projects": {}}
-        sealed, overcap = [], []
-        ev = _OneCycle()
-        with mock.patch.object(LAB3, "poll_now", ev), \
-             mock.patch.object(bot, "fetch_today_usage", return_value=snap), \
-             mock.patch.object(bot, "_handle_track_seal", side_effect=lambda t, *a, **k: sealed.append(t)), \
-             mock.patch.object(bot, "_handle_overcap", side_effect=lambda *a, **k: overcap.append(a[3:])), \
-             mock.patch.object(bot, "_fetch_costs_breakdown", return_value=None), \
-             mock.patch.object(bot, "_sync_projects", return_value=[]), \
-             mock.patch.object(bot, "_send"):
-            _run_cycle(usage, subs, names, ev)
-        assert sealed == expect_seal, f"{tok:,}: sealed={sealed}"
-        assert bool(overcap) == expect_overcap, f"{tok:,}: overcap={overcap}"
+def _seals_for(org, normal, premium, wave=False):
+    """One poll cycle at these totals → (tracks sealed, overcap handler ran).
+    `wave` makes the predictor claim a breach on every track."""
+    usage, subs, names, _ = _fresh_stores(org)
+    bot._release_busy(org)
+    snap = {"date": bot.today_str(), "total_cost": 0.0, "total_premium_tokens": premium,
+            "total_normal_tokens": normal, "projects": {}}
+    sealed, overcap, ev = [], [], _OneCycle()
+    verdict = {"rate": 9_999.0, "projected": 99_000_000} if wave else None
+    with mock.patch.object(org, "poll_now", ev), \
+         mock.patch.object(bot, "fetch_today_usage", return_value=snap), \
+         mock.patch.object(bot._WaveGuard, "observe", return_value=verdict), \
+         mock.patch.object(bot, "_handle_track_seal", side_effect=lambda t, *a, **k: sealed.append(t)), \
+         mock.patch.object(bot, "_handle_overcap", side_effect=lambda *a, **k: overcap.append(a[3:])), \
+         mock.patch.object(bot, "_fetch_costs_breakdown", return_value=None), \
+         mock.patch.object(bot, "_sync_projects", return_value=[]), \
+         mock.patch.object(bot, "_send"):
+        _run_cycle(usage, subs, names, ev)
+    return sealed, bool(overcap)
 
-    # Allowance-exhausted alert: Lab 3 says the paid run is by design; Lab 2 doesn't.
-    msgs = {}
-    for org, tok in ((LAB3, 2_500_000), (LAB2, 10_000_000)):
+
+def test_lab3_seals_at_its_allowance():
+    """Lab 3 seals AT 2.5M / 250K (Bach, 2026-12-29): one token below, nothing
+    happens — not even when the wave guard projects a breach — and at the limit
+    it seals, so only the overshoot is billed. Its $ alarms scale to $10."""
+    for normal, premium, expect in ((2_499_999, 249_999, []), (2_500_000, 0, ["normal"]),
+                                    (0, 250_000, ["premium"]),
+                                    (4_966_784, 882_178, ["normal", "premium"])):
+        for wave in (False, True):
+            sealed, overcap = _seals_for(LAB3, normal, premium, wave)
+            assert sealed == expect, f"{normal:,}/{premium:,} wave={wave}: sealed={sealed}"
+            assert overcap == bool(expect), f"{normal:,}/{premium:,}: overcap={overcap}"
+    # Lab 2 still seals early: at its buffer, and on a wave-guard projection.
+    assert _seals_for(LAB2, 9_499_999, 799_999) == ([], False)
+    assert _seals_for(LAB2, 9_500_000, 800_000) == (["normal", "premium"], False)
+    assert _seals_for(LAB2, 7_000_000, 0, wave=True)[0] == ["normal", "premium"]
+
+    def _used_up(org, tok):
         usage, subs, names, _ = _fresh_stores(org)
         usage._data["milestones_seeded"] = True
         got = []
         with mock.patch.object(bot, "_send", side_effect=lambda t, *a, **k: got.append(t)):
             bot.check_milestones({"total_normal_tokens": tok, "total_premium_tokens": 0}, usage, subs, names)
-        msgs[org.id] = "\n".join(got)
-    assert "By design this org keeps running" in msgs["lab3"] and "9.50M seal point" in msgs["lab3"], msgs["lab3"][-400:]
-    assert "By design" not in msgs["lab2"]
+        return "\n".join(got)
+    for org, tok in ((LAB3, 2_500_000), (LAB2, 10_000_000)):
+        msg = _used_up(org, tok)
+        assert "free tokens used up" in msg and "By design" not in msg, msg[-400:]
+    # The "keep running on paid usage" policy stays available through `ceiling`.
+    with mock.patch.object(LAB3, "normal_ceiling", 10_000_000), \
+         mock.patch.object(LAB3, "normal_threshold", 9_500_000):
+        msg = _used_up(LAB3, 2_500_000)
+        assert "By design this org keeps running" in msg and "9.50M seal point" in msg, msg[-400:]
+        usage, _, _, _ = _fresh_stores(LAB3)
+        assert "seals at 9.50M" in bot._fmt_archive_status(usage)
+        assert _seals_for(LAB3, 3_000_000, 0) == ([], False)
 
     # Spend: $3 is a casual milestone on Lab 3 ($10 alarm) but past Lab 2's $2 cap.
     for org, expect_cap in ((LAB3, False), (LAB2, True)):
@@ -2184,14 +2205,11 @@ def test_lab3_pays_past_free_allowance():
         if org is LAB3:
             assert any("spend 3.00$" in t and "of 10.00$" in t for t in got), got
 
-    # Seal message reports tokens vs the seal point, not "hit 324%" of the allowance.
-    begin = bot.fmt_seal_batch_begin("premium", 812_000, LAB3.premium_ceiling, LAB3)
-    assert "at 812.0k (seal point 800.0k)" in begin and "%" not in begin, begin
-    done = bot.fmt_seal_batch_done("premium", 4, 0, 0, LAB3, consumed=812_000, secs=47)
-    assert "81% of 1M" in done and "4 project(s) throttled · 47 s" in done, done
-    usage, _, _, _ = _fresh_stores(LAB3)
-    assert "seals at 9.50M" in bot._fmt_archive_status(usage)
-    print("  ✅ Lab 3 runs past 2.5M/250K to 9.5M/800k; alerts + $10 ladder scale")
+    begin = bot.fmt_seal_batch_begin("premium", 262_000, LAB3.premium_ceiling, LAB3)
+    assert "at 262.0k (seal point 250.0k)" in begin and "%" not in begin, begin
+    done = bot.fmt_seal_batch_done("premium", 4, 0, 0, LAB3, consumed=262_000, secs=47)
+    assert "105% of 250K" in done and "4 project(s) throttled · 47 s" in done, done
+    print("  ✅ Lab 3 seals at exactly 2.5M/250K, never on a projection; Lab 2 still seals early")
 
 
 def test_bot_token_redacted_from_console():
@@ -2497,7 +2515,7 @@ if __name__ == "__main__":
         ("setname reply escaped",                       test_setname_reply_escaped),
         ("Command surface: 5 commands + aliases",       test_command_surface),
         ("Menu buttons run commands",                   test_menu_button_runs_command),
-        ("Lab 3 pays past its free allowance",          test_lab3_pays_past_free_allowance),
+        ("Lab 3 seals at its free allowance",            test_lab3_seals_at_its_allowance),
         ("Bot token redacted from console",             test_bot_token_redacted_from_console),
         ("OpenAI's group names in user text",           test_openai_terms_in_user_text),
         ("Archived projects dropped on sync",           test_archived_projects_dropped),
